@@ -6,6 +6,7 @@
 
   const SUIT_ICON = { paus: '♣', copas: '♥', espadas: '♠', ouro: '♦' };
   const SUIT_LABEL = { paus: 'paus', copas: 'copas', espadas: 'espadas', ouro: 'ouro' };
+  const REDUCED = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
   // ------------------------------------------------------------ Estado local
 
@@ -43,6 +44,13 @@
   function initial(name) {
     const trimmed = String(name || '?').trim();
     return trimmed ? trimmed[0].toUpperCase() : '?';
+  }
+
+  function hueFor(name) {
+    let h = 0;
+    const s = String(name || '?');
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+    return h;
   }
 
   function playerName(v, id) {
@@ -131,12 +139,13 @@
         try { localStorage.setItem('baralho:token:' + msg.code, msg.token); } catch { /* ignora */ }
         home.name = name;
         updateUrl(msg.code);
-        render();
+        render(null);
         break;
       }
       case 'state': {
+        const prev = view;
         view = msg.state;
-        render();
+        render(prev);
         break;
       }
       case 'left': {
@@ -174,7 +183,7 @@
         <summary>Como jogar</summary>
         <ul>
           <li><b>Baralho de truco:</b> 40 cartas. Cada jogador começa com <b>5 vidas</b>.</li>
-          <li><b>Vira e manilha:</b> a manilha é o valor seguinte da vira (vira 3 → vale o 4). Entre as manilhas: paus &gt; copas &gt; espadas &gt; ouro. As outras cartas seguem 3 &gt; 2 &gt; 1 &gt; 12 &gt; 11 &gt; 10 &gt; 7 &gt; 6 &gt; 5 &gt; 4.</li>
+          <li><b>Vira e manilha:</b> a manilha é o valor seguinte da vira (vira 3 → vale o 4). Entre as manilhas: paus &gt; copas &gt; espadas &gt; ouro. As outras cartas seguem 3 &gt; 2 &gt; 1 &gt; 12 &gt; 11 &gt; 10 &gt; 7 &gt; 6 &gt; 5 &gt; 4. As manilhas aparecem com uma <b>coroa dourada</b> na carta.</li>
           <li><b>Primeira rodada:</b> você recebe 1 carta, mas não pode ver a sua. Os adversários veem. Da segunda rodada em diante, todos veem as próprias cartas.</li>
           <li><b>Declaração:</b> depois da vira, todos dizem ao mesmo tempo quantas jogadas acham que vão vencer.</li>
           <li><b>Jogadas:</b> uma carta por vez. A carta mais alta vence a jogada e abre a próxima. A mão cresce a cada rodada (1, 2, 3… cartas) até o baralho não comportar.</li>
@@ -183,25 +192,31 @@
       </details>`;
   }
 
-  function heartsHtml(lives) {
+  function heartsHtml(lives, prevLives) {
     const n = Math.max(0, Math.min(5, Number(lives) || 0));
+    const p = prevLives == null ? null : Math.max(0, Math.min(5, Number(prevLives) || 0));
     let out = `<span class="hearts" aria-label="${n} de 5 vidas" title="${n} de 5 vidas">`;
     for (let i = 0; i < 5; i++) {
-      out += `<span class="heart ${i < n ? 'on' : 'off'}" aria-hidden="true">${i < n ? '♥' : '♡'}</span>`;
+      const on = i < n;
+      const justLost = !on && p != null && i < p;
+      out += `<span class="heart ${on ? 'on' : 'off'}${justLost ? ' just-lost' : ''}" aria-hidden="true">${on ? '♥' : '♡'}</span>`;
     }
     return out + '</span>';
   }
 
-  function cardHtml(card, extraClass = '', attrs = '') {
+  function cardHtml(card, extraClass = '', attrs = '', manilhaRank = null) {
     if (!card || card.hidden) {
       const isUnknown = extraClass.includes('unknown');
       return `<div class="card back ${extraClass}"${attrs ? ' ' + attrs : ''}><span class="back-mark" aria-hidden="true">${isUnknown ? '?' : '✦'}</span></div>`;
     }
     const icon = SUIT_ICON[card.suit] || '?';
     const label = `${card.rank} de ${SUIT_LABEL[card.suit] || card.suit}`;
-    return `<div class="card suit-${esc(card.suit)} ${extraClass}" role="img" aria-label="${label}"${attrs ? ' ' + attrs : ''}>
+    const isManilha = manilhaRank != null && Number(card.rank) === Number(manilhaRank);
+    const cls = `card suit-${esc(card.suit)}${isManilha ? ' is-manilha' : ''}${extraClass ? ' ' + extraClass : ''}`;
+    return `<div class="${cls}" role="img" aria-label="${label}${isManilha ? ' (manilha)' : ''}"${attrs ? ' ' + attrs : ''}>
+      ${isManilha ? '<span class="crown" aria-hidden="true">♛</span>' : ''}
       <span class="corner tl"><b>${card.rank}</b><i>${icon}</i></span>
-      <span class="suit-big" aria-hidden="true">${icon}</span>
+      <span class="card-center" aria-hidden="true"><b>${card.rank}</b><i class="suit-big">${icon}</i></span>
       <span class="corner br"><b>${card.rank}</b><i>${icon}</i></span>
     </div>`;
   }
@@ -212,6 +227,11 @@
     $app.innerHTML = `
       <main class="screen screen-home">
         <header class="hero">
+          <div class="hero-fan" aria-hidden="true">
+            ${cardHtml({ rank: 1, suit: 'copas' }, 'hero-card hc1')}
+            ${cardHtml({ rank: 3, suit: 'paus' }, 'hero-card hc2')}
+            ${cardHtml({ rank: 12, suit: 'ouro' }, 'hero-card hc3')}
+          </div>
           <div class="logo-suits" aria-hidden="true">
             <span class="s-paus">♣</span><span class="s-copas">♥</span><span class="s-espadas">♠</span><span class="s-ouro">♦</span>
           </div>
@@ -247,9 +267,9 @@
     const v = view;
     const connected = v.players.filter((p) => p.connected).length;
     const inviteLink = `${location.origin}${location.pathname}?sala=${v.code}`;
-    const players = v.players.map((p) => `
-      <li class="lobby-player${p.connected ? '' : ' off'}">
-        <span class="avatar" aria-hidden="true">${esc(initial(p.name))}</span>
+    const players = v.players.map((p, i) => `
+      <li class="lobby-player${p.connected ? '' : ' off'}" style="--i:${i}">
+        <span class="avatar" style="--hue:${hueFor(p.name)}" aria-hidden="true">${esc(initial(p.name))}</span>
         <span class="lp-name">${esc(p.name)}</span>
         <span class="lp-tags">
           ${p.id === v.yourId ? '<span class="tag you">você</span>' : ''}
@@ -302,15 +322,21 @@
     return `
       <div class="vira-left">
         <span class="vira-lbl">Vira</span>
-        ${cardHtml(v.vira, 'sm')}
+        <div class="vira-card">${cardHtml(v.vira, 'sm', 'data-fkey="vira"', v.manilhaRank)}</div>
       </div>
       <div class="vira-info">
-        <span class="chip gold">Manilha: ${v.manilhaRank}</span>
-        <span class="vira-order" title="Força entre as manilhas">♣ &gt; ♥ &gt; ♠ &gt; ♦</span>
+        <span class="chip gold manilha-chip"><span class="mc-star" aria-hidden="true">★</span> Manilha <b>${v.manilhaRank}</b></span>
+        <span class="vira-order" title="Força entre as manilhas"><i>♣</i> &gt; <i class="red">♥</i> &gt; <i>♠</i> &gt; <i class="gold">♦</i></span>
+      </div>
+      <div class="deck-pile" data-fkey="deck" aria-hidden="true">
+        <span class="card back mini"></span><span class="card back mini"></span><span class="card back mini"></span>
       </div>`;
   }
 
-  function playerChipHtml(p, v) {
+  function playerChipHtml(p, v, prev) {
+    const prevP = prev && prev.players ? prev.players.find((x) => x.id === p.id) : null;
+    const prevLives = prevP ? prevP.lives : null;
+
     let decl = '';
     if (!p.alive && v.phase !== 'gameover' && v.phase !== 'roundEnd') {
       decl = '<span class="chip bad">eliminado</span>';
@@ -331,9 +357,9 @@
 
     let cards = '';
     if (p.revealedHand && p.revealedHand.length) {
-      cards = p.revealedHand.map((c) => cardHtml(c, 'mini')).join('');
+      cards = p.revealedHand.map((c, i) => cardHtml(c, 'mini pc-card', `data-fkey="c:${esc(c.id)}" data-i="${i}" style="--i:${i}"`, v.manilhaRank)).join('');
     } else if (p.cardsLeft > 0 && p.alive && (v.phase === 'declaring' || v.phase === 'playing')) {
-      cards = Array.from({ length: p.cardsLeft }, () => '<div class="card back mini"></div>').join('');
+      cards = Array.from({ length: p.cardsLeft }, (_, i) => cardHtml({ hidden: true }, 'mini pc-card', `data-fkey="back:${v.roundNumber}:${esc(p.id)}:${i}" data-i="${i}" style="--i:${i}"`)).join('');
     }
 
     const classes = ['player-chip'];
@@ -342,17 +368,20 @@
     if (!p.connected) classes.push('is-off');
 
     return `
-      <article class="${classes.join(' ')}">
-        <div class="pc-head">
-          <span class="pc-name" title="${esc(p.name)}">${esc(p.name)}</span>
-          ${p.isHost ? '<span class="tag gold">anfitrião</span>' : ''}
+      <article class="${classes.join(' ')}" data-fkey="p:${esc(p.id)}" style="--hue:${hueFor(p.name)}">
+        <div class="pc-top">
+          <span class="pc-avatar" aria-hidden="true">${esc(initial(p.name))}</span>
+          <div class="pc-meta">
+            <span class="pc-name" title="${esc(p.name)}">${esc(p.name)}</span>
+            ${p.isHost ? '<span class="tag gold">anfitrião</span>' : ''}
+          </div>
+          ${cards ? `<div class="pc-cards">${cards}</div>` : ''}
         </div>
         <div class="pc-tags">
-          ${heartsHtml(p.lives)}
+          ${heartsHtml(p.lives, prevLives)}
           ${decl}
           ${p.connected ? '' : '<span class="chip warn">offline</span>'}
         </div>
-        ${cards ? `<div class="pc-cards">${cards}</div>` : ''}
       </article>`;
   }
 
@@ -381,9 +410,13 @@
     if (v.table.length) {
       trick = v.table.map((t) => {
         const won = v.trickResolved && v.trickWinnerId === t.playerId;
-        const owner = playerName(v, t.playerId);
-        return `<div class="play${won ? ' winner' : ''}">
-          ${cardHtml(t.card, 'md')}
+        const mine = t.playerId === v.yourId;
+        const owner = mine ? 'Você' : playerName(v, t.playerId);
+        return `<div class="play${won ? ' winner' : ''}${mine ? ' mine' : ''}" data-pid="${esc(t.playerId)}">
+          <div class="play-card-wrap">
+            ${cardHtml(t.card, 'md', `data-fkey="c:${esc(t.card.id)}"`, v.manilhaRank)}
+            ${won ? '<span class="win-badge" aria-hidden="true">★</span>' : ''}
+          </div>
           <span class="play-owner">${esc(owner)}${won ? ' ✓' : ''}</span>
         </div>`;
       }).join('');
@@ -423,12 +456,13 @@
 
     return `
       ${trickHtml}
-      <div class="banner${info.you ? ' is-you' : ''}">${esc(info.text)}</div>
+      <div class="banner${info.you ? ' is-you' : ''}" role="status">${esc(info.text)}</div>
       ${actions}`;
   }
 
-  function myAreaHtml(v) {
+  function myAreaHtml(v, prev) {
     const me = v.players.find((p) => p.id === v.yourId) || { name: 'Você', lives: 0, alive: false, declaration: null, declared: false };
+    const prevMe = prev && prev.players ? prev.players.find((p) => p.id === v.yourId) : null;
     const myTurn = v.phase === 'playing' && v.turn === v.yourId && me.alive;
     const canPlay = myTurn;
 
@@ -447,12 +481,19 @@
     } else if (!v.hand.length) {
       handHtml = '<p class="hint center">Suas cartas desta rodada acabaram.</p>';
     } else {
-      const dense = v.hand.length > 8 ? ' dense' : '';
-      handHtml = `<div class="hand${dense}" aria-label="Suas cartas">` + v.hand.map((c) => {
+      const n = v.hand.length;
+      const tier = n > 11 ? ' ultra' : n > 6 ? ' dense' : '';
+      const mid = (n - 1) / 2;
+      const spread = n <= 5 ? 7 : n <= 8 ? 5 : n <= 12 ? 4 : 3;
+      const cards = v.hand.map((c, i) => {
+        const k = mid === 0 ? 0 : (i - mid) / mid;
+        const tilt = Math.round(k * spread * 10) / 10;
+        const dy = Math.round(k * k * (n <= 8 ? 8 : 5));
         const attrs = canPlay ? `data-action="play" data-card="${esc(c.id)}" role="button" tabindex="0"` : '';
         const extra = 'hand-card' + (canPlay ? ' playable' : '') + (c.hidden ? ' unknown' : '');
-        return cardHtml(c, extra, attrs);
-      }).join('') + '</div>';
+        return cardHtml(c, extra, `data-fkey="c:${esc(c.id)}" data-i="${i}" style="--tilt:${tilt}deg; --dy:${dy}px; --i:${i}; z-index:${i + 1}"${attrs ? ' ' + attrs : ''}`, v.manilhaRank);
+      }).join('');
+      handHtml = `<div class="hand${tier}" aria-label="Suas cartas">${cards}</div>`;
       if (v.phase === 'declaring' && v.roundNumber === 1) {
         handHtml += '<p class="hint center">Sua carta está escondida de você. Os outros jogadores conseguem vê-la.</p>';
       }
@@ -463,7 +504,7 @@
         <div class="me-head">
           <div class="me-id">
             <span class="me-name">Você</span>
-            ${heartsHtml(me.lives)}
+            ${heartsHtml(me.lives, prevMe ? prevMe.lives : null)}
           </div>
           <div class="me-status">${status}</div>
         </div>
@@ -474,23 +515,23 @@
   function roundResultHtml(v) {
     const rr = v.roundResult;
     if (!rr) return '';
-    const rows = rr.rows.map((r) => `
-      <tr class="${r.hit ? 'hit' : 'miss'}">
-        <td class="rt-name">${esc(r.name)}${r.eliminated ? ' <span class="chip bad">eliminado</span>' : ''}</td>
-        <td>${r.declared}</td>
-        <td>${r.tricksWon}</td>
-        <td class="rt-res">${r.hit ? 'Acertou ✓' : '−1 vida'}</td>
-      </tr>`).join('');
+    const rows = rr.rows.map((r, i) => `
+      <div class="rt-row ${r.hit ? 'hit' : 'miss'}" style="--i:${i}">
+        <span class="rt-name">${esc(r.name)}${r.eliminated ? ' <span class="chip bad">eliminado</span>' : ''}</span>
+        <span>${r.declared}</span>
+        <span>${r.tricksWon}</span>
+        <span class="rt-res">${r.hit ? 'Acertou ✓' : '−1 vida'}</span>
+      </div>`).join('');
     return `
       <div class="result-panel">
         <div>
           <p class="eyebrow">Fim da rodada</p>
           <h2>Rodada ${rr.roundNumber} · ${rr.handSize} ${rr.handSize === 1 ? 'carta' : 'cartas'}</h2>
         </div>
-        <table class="result-table">
-          <thead><tr><th>Jogador</th><th>Disse</th><th>Fez</th><th>Resultado</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
+        <div class="result-table" role="table">
+          <div class="rt-head"><span>Jogador</span><span>Disse</span><span>Fez</span><span>Resultado</span></div>
+          ${rows}
+        </div>
         <p class="hint center">A próxima rodada tem mais cartas e começa em instantes…</p>
         <button class="btn primary big" data-action="next">Próxima rodada</button>
       </div>`;
@@ -501,13 +542,24 @@
     const standings = v.players
       .slice()
       .sort((a, b) => (b.lives - a.lives) || ((b.id === v.winnerId ? 1 : 0) - (a.id === v.winnerId ? 1 : 0)))
-      .map((p) => `
-        <li class="${p.id === v.winnerId ? 'champ' : ''}${p.lives <= 0 ? ' out' : ''}">
+      .map((p, i) => `
+        <li class="${p.id === v.winnerId ? 'champ' : ''}${p.lives <= 0 ? ' out' : ''}" style="--i:${i}">
           <span class="st-name">${esc(p.name)}${p.id === v.winnerId ? ' <span class="tag gold">campeão</span>' : ''}</span>
           ${heartsHtml(p.lives)}
         </li>`).join('');
+    const confetti = Array.from({ length: 26 }, (_, i) => {
+      const x = (i * 37 + 11) % 100;
+      const d = ((i % 7) * 0.24).toFixed(2);
+      const dur = (2.2 + (i % 5) * 0.4).toFixed(2);
+      const r = (i * 53) % 360;
+      const hue = (i * 47) % 360;
+      const w = 6 + (i % 3) * 3;
+      const h = 9 + (i % 4) * 3;
+      return `<i style="--x:${x}%; --d:${d}s; --dur:${dur}s; --r:${r}deg; --hue:${hue}; --w:${w}px; --h:${h}px"></i>`;
+    }).join('');
     return `
       <div class="result-panel gameover">
+        <div class="confetti" aria-hidden="true">${confetti}</div>
         <div class="emblem" aria-hidden="true">♠</div>
         <div>
           <p class="eyebrow">Fim da partida</p>
@@ -519,11 +571,15 @@
       </div>`;
   }
 
-  function renderGame() {
+  function renderGame(prev) {
     const v = view;
+    const prevRects = captureRects();
     const others = v.players.filter((p) => p.id !== v.yourId);
     const finished = v.phase === 'gameover';
     const roundOver = v.phase === 'roundEnd' || finished;
+    const myTurn = v.phase === 'playing' && v.turn === v.yourId;
+    const me = v.players.find((p) => p.id === v.yourId);
+    const iAmPlaying = v.phase === 'playing' && me && me.alive;
 
     let center;
     if (finished) center = gameOverHtml(v);
@@ -540,27 +596,142 @@
           <button class="btn tiny ghost" data-action="leave">Sair</button>
         </header>
         <section class="opponents" aria-label="Adversários">
-          ${others.map((p) => playerChipHtml(p, v)).join('')}
+          ${others.map((p) => playerChipHtml(p, v, prev)).join('')}
         </section>
-        <section class="table-area">
+        <section class="table-area${myTurn || iAmPlaying ? ' my-turn' : ''}">
           <div class="vira-bar">${viraHtml(v)}</div>
           ${center}
         </section>
-        ${roundOver ? '' : myAreaHtml(v)}
+        ${roundOver ? '' : myAreaHtml(v, prev)}
         <details class="log">
           <summary>Histórico</summary>
           <ol>${logItems}</ol>
         </details>
       </main>`;
+
+    if (!REDUCED) runGameAnimations(prev, prevRects);
   }
 
-  function render() {
+  function render(prev) {
     if (!view) {
       renderHome();
       return;
     }
     if (view.phase === 'lobby') renderLobby();
-    else renderGame();
+    else renderGame(prev);
+  }
+
+  // ------------------------------------------------------------ Animações
+
+  function captureRects() {
+    const map = new Map();
+    $app.querySelectorAll('[data-fkey]').forEach((el) => {
+      map.set(el.dataset.fkey, el.getBoundingClientRect());
+    });
+    return map;
+  }
+
+  function runGameAnimations(prev, prevRects) {
+    const v = view;
+    const sameGame = !!(prev && prev.phase && prev.phase !== 'lobby');
+    const deckEl = $app.querySelector('[data-fkey="deck"]');
+    const deckRect = deckEl ? deckEl.getBoundingClientRect() : null;
+    const flyEase = 'cubic-bezier(0.2, 0.85, 0.25, 1)';
+
+    // Cartas: voam da posição antiga (FLIP) ou entram do monte / da cadeira do dono.
+    const cardEls = Array.from($app.querySelectorAll('[data-fkey]')).filter((el) => {
+      const k = el.dataset.fkey || '';
+      return k.startsWith('c:') || k.startsWith('back:');
+    });
+    for (const el of cardEls) {
+      const key = el.dataset.fkey;
+      const now = el.getBoundingClientRect();
+      const before = prevRects.get(key);
+      if (before) {
+        const moved = Math.abs(before.left - now.left) > 2 || Math.abs(before.top - now.top) > 2 || Math.abs(before.width - now.width) > 2;
+        if (!moved) continue;
+        const dx = (before.left + before.width / 2) - (now.left + now.width / 2);
+        const dy = (before.top + before.height / 2) - (now.top + now.height / 2);
+        const s = before.width / now.width;
+        el.animate(
+          [{ translate: `${dx}px ${dy}px`, scale: String(s) }, { translate: '0 0', scale: '1' }],
+          { duration: 460, easing: flyEase }
+        );
+        continue;
+      }
+
+      // Carta nova.
+      let source = deckRect;
+      let delay = 0;
+      const play = el.closest('.play');
+      if (play) {
+        const chip = $app.querySelector(`[data-fkey="p:${play.dataset.pid}"]`);
+        if (chip) source = chip.getBoundingClientRect();
+        delay = 40;
+      } else {
+        delay = (Number(el.dataset.i) || 0) * 55;
+      }
+      if (!source) continue;
+      const dx = (source.left + source.width / 2) - (now.left + now.width / 2);
+      const dy = (source.top + source.height / 2) - (now.top + now.height / 2);
+      const s = Math.max(0.25, Math.min(1, source.width / now.width));
+      el.animate(
+        [
+          { translate: `${dx}px ${dy}px`, scale: String(s), rotate: '-18deg', opacity: 0 },
+          { translate: '0 0', scale: '1', rotate: '0deg', opacity: 1 }
+        ],
+        { duration: 480, delay, easing: flyEase, fill: 'backwards' }
+      );
+    }
+
+    // Rodada nova: a vira vira de lado e o contador pulsa.
+    if (sameGame && prev.roundNumber !== v.roundNumber) {
+      const vira = $app.querySelector('.vira-card');
+      if (vira) {
+        vira.animate(
+          [
+            { transform: 'rotateY(90deg) scale(0.7)', opacity: 0.2 },
+            { transform: 'rotateY(0deg) scale(1.14)', opacity: 1, offset: 0.7 },
+            { transform: 'rotateY(0deg) scale(1)', opacity: 1 }
+          ],
+          { duration: 650, easing: flyEase }
+        );
+      }
+      const rp = $app.querySelector('.round-pill');
+      if (rp) rp.animate([{ scale: '1' }, { scale: '1.16', offset: 0.5 }, { scale: '1' }], { duration: 420, easing: 'ease-out' });
+    }
+
+    // Declarações reveladas: os chips pulam.
+    if (sameGame && prev.phase === 'declaring' && v.phase === 'playing') {
+      $app.querySelectorAll('.pc-tags .chip, .me-status .chip').forEach((el, i) => {
+        el.animate(
+          [{ scale: '0.3', opacity: 0 }, { scale: '1.18', opacity: 1, offset: 0.65 }, { scale: '1', opacity: 1 }],
+          { duration: 420, delay: 40 + i * 35, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)', fill: 'backwards' }
+        );
+      });
+    }
+
+    // Carta vencedora da jogada: pulso dourado.
+    if (sameGame && v.phase === 'playing' && v.trickResolved && v.trickWinnerId && prev.trickWinnerId !== v.trickWinnerId) {
+      const wc = $app.querySelector('.play.winner .card');
+      if (wc) wc.animate([{ scale: '1' }, { scale: '1.16', offset: 0.45 }, { scale: '1' }], { duration: 520, delay: 120, easing: 'ease-out' });
+    }
+
+    // Quem perdeu vida: o cartão treme.
+    if (sameGame && prev.players) {
+      for (const p of v.players) {
+        const beforeP = prev.players.find((x) => x.id === p.id);
+        if (beforeP && beforeP.lives > p.lives) {
+          const target = p.id === v.yourId ? $app.querySelector('.my-area') : $app.querySelector(`[data-fkey="p:${p.id}"]`);
+          if (target) {
+            target.animate(
+              [{ translate: '0 0' }, { translate: '-6px 0' }, { translate: '6px 0' }, { translate: '-3px 0' }, { translate: '0 0' }],
+              { duration: 420, delay: 220, easing: 'ease-in-out' }
+            );
+          }
+        }
+      }
+    }
   }
 
   // ------------------------------------------------------------ Eventos
